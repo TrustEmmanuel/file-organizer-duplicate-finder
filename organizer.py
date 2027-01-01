@@ -4,13 +4,15 @@
 # Step 1: scan a folder and print every file in it.
 # Step 2: sort files into folders by type (extension rules).
 # Step 3: find duplicates by size filter + content hash.
+# Step 4: dry-run mode, name-clash safety, wasted-space report.
 # Coming later:
-#   - Dry-run mode and safety polish
+#   - README (what it does, how to run it, 2 things learned)
 # ============================================================
 
 import hashlib
 import os
 import shutil
+import sys
 
 TARGET_FOLDER = "sample_files"  # the messy folder we are cleaning
 
@@ -46,14 +48,19 @@ def get_category(filename):
     return "Other"
 
 
-def organize(folder):
+def organize(folder, dry_run=False):
     """Move every file into a subfolder named after its category."""
     moved = {}
     for name in list_files(folder):
         category = get_category(name)
+        if dry_run:
+            print(f"  Would move: {name} -> {category}/")
+            moved[category] = moved.get(category, 0) + 1
+            continue  # Step 4: dry run never touches the disk
         dest_dir = os.path.join(folder, category)
         os.makedirs(dest_dir, exist_ok=True)  # create the folder if missing
-        shutil.move(os.path.join(folder, name), os.path.join(dest_dir, name))
+        dest_path = unique_dest(dest_dir, name)
+        shutil.move(os.path.join(folder, name), dest_path)
         moved[category] = moved.get(category, 0) + 1
     return moved
 # ===== END: Step 2 =====
@@ -100,20 +107,45 @@ def find_duplicates(folder):
 # ===== END: Step 3 =====
 
 
+# ===== START: Step 4 - Safety helpers =====
+def unique_dest(dest_dir, name):
+    """If the name is taken in dest_dir, try (2), (3)... before the extension."""
+    base, extension = os.path.splitext(name)
+    candidate = os.path.join(dest_dir, name)
+    counter = 2
+    while os.path.exists(candidate):  # Step 4: never overwrite an existing file
+        candidate = os.path.join(dest_dir, f"{base} ({counter}){extension}")
+        counter += 1
+    return candidate
+# ===== END: Step 4 =====
+
+
 # ===== START: Main program =====
 def main():
+    dry_run = "--dry-run" in sys.argv  # Step 4: py organizer.py --dry-run
     if not os.path.isdir(TARGET_FOLDER):
         print(f"Folder not found: {TARGET_FOLDER}")
         return
+    note = " (DRY RUN - nothing will be moved)" if dry_run else ""
+    print(f"Scanning {TARGET_FOLDER}{note}")
+
+    moved = organize(TARGET_FOLDER, dry_run=dry_run)
+    print("Sorted files:")
+    for category, count in moved.items():
+        print(f"  {category:<12} {count} file(s)")
+
     duplicates = find_duplicates(TARGET_FOLDER)
     if not duplicates:
         print("No duplicates found.")
         return
+    wasted = 0
     print(f"Found {len(duplicates)} duplicate group(s):")
     for digest, group in duplicates.items():
         print(f"  Same content (hash {digest[:8]}...):")
         for path in group:
             print(f"    - {path}")
+        wasted += sum(os.path.getsize(p) for p in group[1:])
+    print(f"Keeping one copy of each group would free {wasted} bytes.")
 
 
 if __name__ == "__main__":
